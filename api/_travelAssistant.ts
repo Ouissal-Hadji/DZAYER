@@ -34,18 +34,122 @@ export function resolveGroqModel(rawModel?: string): string {
   return trimmed;
 }
 
+function isChatCapableModel(id: string): boolean {
+  const lower = id.toLowerCase();
+  return (
+    !lower.includes('whisper') &&
+    !lower.includes('tts') &&
+    !lower.includes('guard') &&
+    !lower.includes('safeguard') &&
+    !lower.includes('embed') &&
+    !lower.includes('orpheus')
+  );
+}
+
+async function listAccessibleGroqModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    return (data.data || [])
+      .map((m) => m.id || '')
+      .filter((id) => Boolean(id) && isChatCapableModel(id));
+  } catch {
+    return [];
+  }
+}
+
+function pickCandidateModels(preferredModel: string, accessibleModels: string[]): string[] {
+  const qwenPreferred = [
+    preferredModel,
+    'qwen/qwen3-32b',
+    'qwen-2.5-32b',
+    'qwen-qwq-32b',
+  ];
+
+  // Prioritize any Qwen models the account actually has access to
+  const accessibleQwen = accessibleModels.filter((id) => id.toLowerCase().includes('qwen'));
+  const accessibleGeneral = [
+    'llama-3.3-70b-versatile',
+    'openai/gpt-oss-120b',
+    'llama-3.1-8b-instant',
+    ...accessibleModels,
+  ].filter((id) => accessibleModels.includes(id));
+
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  for (const id of [...accessibleQwen, ...qwenPreferred, ...accessibleGeneral]) {
+    if (!id || seen.has(id)) continue;
+    // If we know the account's accessible models list, skip models not in it (except preferred on first try)
+    if (accessibleModels.length > 0 && !accessibleModels.includes(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+  }
+
+  return ordered.length > 0 ? ordered : [preferredModel];
+}
+
+async function callGroqChat(
+  apiKey: string,
+  model: string,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  includeReasoningEffort: boolean
+): Promise<{ ok: true; model: string; reply: string } | { ok: false; status: number; errorText: string }> {
+  const requestBody: Record<string, unknown> = {
+    model,
+    messages,
+    temperature: 0.4,
+    max_tokens: 900,
+  };
+
+  if (includeReasoningEffort && model.toLowerCase().includes('qwen3')) {
+    requestBody.reasoning_effort = 'none';
+  }
+
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(requestBody),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => '');
+    return { ok: false, status: response.status, errorText };
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    model?: string;
+  };
+
+  const rawReply = data.choices?.[0]?.message?.content || '';
+  const reply = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+  if (!reply) {
+    return { ok: false, status: 500, errorText: 'EMPTY_GROQ_RESPONSE' };
+  }
+
+  return { ok: true, model: data.model || model, reply };
+}
+
 export async function processTravelAssistant(
   payload: TravelAssistantPayload,
   env: { apiKey?: string; model?: string }
 ): Promise<TravelAssistantResponse> {
   const apiKey = env.apiKey?.trim();
-  const model = resolveGroqModel(env.model);
+  const preferredModel = resolveGroqModel(env.model);
 
   if (!apiKey || apiKey === 'your_groq_api_key_here') {
     return {
       ok: false,
       source: 'fallback',
-      model,
+      model: preferredModel,
       reason: 'GROQ_API_KEY_NOT_CONFIGURED',
     };
   }
@@ -92,66 +196,73 @@ export async function processTravelAssistant(
     });
   }
 
-  const requestBody: Record<string, unknown> = {
-    model,
-    messages,
-    temperature: 0.4,
-    max_tokens: 900,
-  };
-
-  // Disable thinking output tokens on Qwen 3 models on Groq so replies stay fast and clean
-  if (model.toLowerCase().includes('qwen3')) {
-    requestBody.reasoning_effort = 'none';
-  }
-
   try {
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(requestBody),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
+    // 1. Try preferred model first
+    const firstAttempt = await callGroqChat(apiKey, preferredModel, messages, true);
+    if (firstAttempt.ok) {
       return {
-        ok: false,
-        source: 'fallback',
-        model,
-        reason: `GROQ_HTTP_${response.status}: ${errorText.slice(0, 160)}`,
+        ok: true,
+        source: 'groq',
+        model: firstAttempt.model,
+        reply: firstAttempt.reply,
       };
     }
 
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      model?: string;
-    };
+    // 2. If reasoning_effort triggered 400, retry preferred model without it
+    if (firstAttempt.status === 400 && firstAttempt.errorText.includes('reasoning_effort')) {
+      const retryNoEffort = await callGroqChat(apiKey, preferredModel, messages, false);
+      if (retryNoEffort.ok) {
+        return {
+          ok: true,
+          source: 'groq',
+          model: retryNoEffort.model,
+          reply: retryNoEffort.reply,
+        };
+      }
+    }
 
-    const rawReply = data.choices?.[0]?.message?.content || '';
-    const reply = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    // 3. If model_not_found (404) or access issue, discover accessible models from Groq API (preferring Qwen!)
+    if (firstAttempt.status === 404 || firstAttempt.errorText.includes('model_not_found')) {
+      const accessible = await listAccessibleGroqModels(apiKey);
+      const candidates = pickCandidateModels(preferredModel, accessible).filter(
+        (m) => m !== preferredModel
+      );
 
-    if (!reply) {
-      return {
-        ok: false,
-        source: 'fallback',
-        model,
-        reason: 'EMPTY_GROQ_RESPONSE',
-      };
+      for (const candidate of candidates.slice(0, 4)) {
+        const attempt = await callGroqChat(apiKey, candidate, messages, true);
+        if (attempt.ok) {
+          return {
+            ok: true,
+            source: 'groq',
+            model: attempt.model,
+            reply: attempt.reply,
+          };
+        }
+        if (attempt.status === 400 && attempt.errorText.includes('reasoning_effort')) {
+          const retry = await callGroqChat(apiKey, candidate, messages, false);
+          if (retry.ok) {
+            return {
+              ok: true,
+              source: 'groq',
+              model: retry.model,
+              reply: retry.reply,
+            };
+          }
+        }
+      }
     }
 
     return {
-      ok: true,
-      source: 'groq',
-      model: data.model || model,
-      reply,
+      ok: false,
+      source: 'fallback',
+      model: preferredModel,
+      reason: `GROQ_HTTP_${firstAttempt.status}: ${firstAttempt.errorText.slice(0, 160)}`,
     };
   } catch (err) {
     return {
       ok: false,
       source: 'fallback',
-      model,
+      model: preferredModel,
       reason: err instanceof Error ? err.message : 'GROQ_REQUEST_FAILED',
     };
   }
