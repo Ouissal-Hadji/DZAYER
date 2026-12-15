@@ -1,8 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Loader2, MessageSquare, Send, X } from 'lucide-react';
 import type { DestinationId, Language, PlannerPreferences } from '../types/tourism';
 import type { TranslationSet } from '../i18n/translations';
-import { queryTravelAssistant, type ChatTurn } from '../services/aiClient';
+import {
+  checkAssistantStatus,
+  queryTravelAssistant,
+  type ChatTurn,
+} from '../services/aiClient';
 
 interface AiAssistantProps {
   language: Language;
@@ -15,6 +19,7 @@ interface UiMessage extends ChatTurn {
   id: string;
   source?: 'groq' | 'fallback';
   model?: string;
+  reason?: string;
 }
 
 export function AiAssistant({
@@ -27,7 +32,23 @@ export function AiAssistant({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [activeSource, setActiveSource] = useState<'groq' | 'fallback'>('fallback');
+  const [activeModel, setActiveModel] = useState<string>('qwen/qwen3-32b');
   const [messages, setMessages] = useState<UiMessage[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    checkAssistantStatus().then((status) => {
+      if (cancelled) return;
+      setActiveModel(status.model);
+      if (status.configured) {
+        setActiveSource('groq');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   const sendMessage = async (text: string) => {
     const trimmed = text.trim();
@@ -59,6 +80,8 @@ export function AiAssistant({
     });
 
     setActiveSource(res.source);
+    if (res.model) setActiveModel(res.model);
+
     setMessages((prev) => [
       ...prev,
       {
@@ -67,6 +90,7 @@ export function AiAssistant({
         content: res.reply,
         source: res.source,
         model: res.model,
+        reason: res.reason,
       },
     ]);
     setLoading(false);
@@ -94,7 +118,9 @@ export function AiAssistant({
             <div>
               <h2 className="text-[15px] font-semibold">{t.assistant.title}</h2>
               <p className="text-[12px] text-[#B8C2BC]">
-                {activeSource === 'groq' ? t.assistant.statusGroq : t.assistant.statusFallback}
+                {activeSource === 'groq'
+                  ? `${t.assistant.statusGroq} (${activeModel})`
+                  : t.assistant.statusFallback}
               </p>
             </div>
             <button
@@ -148,7 +174,11 @@ export function AiAssistant({
                   <span className="mt-1 text-[11px] text-[var(--dz-ink-muted)]">
                     {msg.source === 'groq'
                       ? `${t.assistant.statusGroq}${msg.model ? ` (${msg.model})` : ''}`
-                      : t.assistant.statusFallback}
+                      : `${t.assistant.statusFallback}${
+                          msg.reason && msg.reason !== 'GROQ_API_KEY_NOT_CONFIGURED'
+                            ? ` · ${msg.reason}`
+                            : ''
+                        }`}
                   </span>
                 )}
               </div>

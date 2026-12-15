@@ -1,7 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { processTravelAssistant, type TravelAssistantPayload } from './_travelAssistant.js';
+import {
+  processTravelAssistant,
+  resolveGroqModel,
+  type TravelAssistantPayload,
+} from './_travelAssistant.js';
 
-function readBody(req: IncomingMessage): Promise<string> {
+interface VercelRequest extends IncomingMessage {
+  body?: unknown;
+}
+
+function readBody(req: VercelRequest): Promise<string> {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk: Buffer | string) => {
@@ -15,7 +23,22 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req: VercelRequest, res: ServerResponse) {
+  const apiKey = process.env.GROQ_API_KEY;
+  const model = resolveGroqModel(process.env.GROQ_MODEL);
+
+  if (req.method === 'GET') {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(
+      JSON.stringify({
+        configured: Boolean(apiKey && apiKey.trim() && apiKey.trim() !== 'your_groq_api_key_here'),
+        model,
+      })
+    );
+    return;
+  }
+
   if (req.method !== 'POST') {
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json');
@@ -24,12 +47,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    const raw = await readBody(req);
-    const payload = JSON.parse(raw || '{}') as TravelAssistantPayload;
-    const result = await processTravelAssistant(payload, {
-      apiKey: process.env.GROQ_API_KEY,
-      model: process.env.GROQ_MODEL,
-    });
+    let payload: TravelAssistantPayload;
+    if (req.body !== undefined && req.body !== null) {
+      payload = (
+        typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body
+      ) as TravelAssistantPayload;
+    } else {
+      const raw = await readBody(req);
+      payload = JSON.parse(raw || '{}') as TravelAssistantPayload;
+    }
+
+    const result = await processTravelAssistant(payload, { apiKey, model });
 
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json');

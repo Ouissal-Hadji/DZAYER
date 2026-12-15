@@ -35,7 +35,7 @@ DZAYAR is a multilingual, responsive tourism discovery and AI-assisted trip plan
 
    ```env
    GROQ_API_KEY=your_actual_groq_api_key
-   GROQ_MODEL=llama-3.3-70b-versatile
+   GROQ_MODEL=qwen/qwen3-32b
    ```
 
 3. Start the development server:
@@ -53,7 +53,7 @@ DZAYAR is a multilingual, responsive tourism discovery and AI-assisted trip plan
 ## Environment Variables
 
 - `GROQ_API_KEY`: Server-side Groq API secret key. Never prefix with `VITE_` or expose in frontend code.
-- `GROQ_MODEL`: Groq chat completion model identifier (defaults to `llama-3.3-70b-versatile`).
+- `GROQ_MODEL`: Groq chat completion model identifier (defaults to `qwen/qwen3-32b`).
 
 ## Deployment (Vercel)
 

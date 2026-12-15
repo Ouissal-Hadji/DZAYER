@@ -201,6 +201,27 @@ function generateLocalFallbackReply(
     .join('; ')}. Best season: ${dest.bestTimeToVisit.en} (${sampleGuidesCount} sample demonstration guide profiles available on the Local Guides page).`;
 }
 
+export interface AssistantStatus {
+  configured: boolean;
+  model: string;
+}
+
+export async function checkAssistantStatus(): Promise<AssistantStatus> {
+  try {
+    const res = await fetch('/api/travel-assistant', { method: 'GET' });
+    if (res.ok) {
+      const data = (await res.json()) as Partial<AssistantStatus>;
+      return {
+        configured: Boolean(data.configured),
+        model: data.model || 'qwen/qwen3-32b',
+      };
+    }
+  } catch {
+    // ignore unreachable status endpoint
+  }
+  return { configured: false, model: 'qwen/qwen3-32b' };
+}
+
 export async function queryTravelAssistant(params: {
   mode: 'chat' | 'itinerary';
   language: Language;
