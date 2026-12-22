@@ -1,5 +1,7 @@
 # DZAYAR
 
+![DZAYAR homepage](dzayar-home.png)
+
 **Discover Algeria. Experience Its Culture. Live Its Beauty.**
 
 DZAYAR is a multilingual, responsive tourism discovery and AI-assisted trip planning web application for exploring Algeria. Built with React, TypeScript, Vite, and Tailwind CSS, it connects international travelers and Algerian visitors with authentic destinations, regional cuisine, traditional crafts, sample local guides, and DZD budget-aware travel itineraries.
